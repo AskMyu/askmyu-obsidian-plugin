@@ -24,16 +24,23 @@ export function lineNeedsYou(line: MyuLineLite): boolean {
   return !!line.needs_you && (line.state ?? 'released') === 'released';
 }
 
-/** Lines with words, and the same words on the same row only once (the backend sometimes writes a line twice). */
+/**
+ * Lines with words, and the same line on the same row only once (the backend sometimes writes a line twice): two lines are the same when
+ * they share a `dedupe_key`, whatever their words (28 Nov), OR share their kind and words, whatever their keys (a key may carry the day;
+ * the read of 28 Nov: until the words are composed, both). As shared `dedupeLines`.
+ */
 export function dedupeLines(lines: MyuLineLite[]): MyuLineLite[] {
-  const seen = new Set<string>();
+  const keys = new Set<string>();
+  const words = new Set<string>();
   const out: MyuLineLite[] = [];
   for (const l of lines) {
     const text = (l.text ?? '').trim();
     if (!text) continue;
-    const key = `${l.ask_kind ?? ''}|${text}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const key = typeof l.dedupe_key === 'string' ? l.dedupe_key.trim() : '';
+    const said = `${l.ask_kind ?? ''}|${text}`;
+    if ((key && keys.has(key)) || words.has(said)) continue;
+    if (key) keys.add(key);
+    words.add(said);
     out.push(l);
   }
   return out;

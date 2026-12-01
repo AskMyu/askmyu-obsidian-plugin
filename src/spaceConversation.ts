@@ -29,6 +29,7 @@ import { canSendPicks, isPickMany, pickManyAnswer, pickManyParts, togglePick, ty
 import { DEBRIEF_PANE_WORDS, debriefEffectSteps, isDebriefConversation } from './debriefPane';
 import { listOffersOf } from './prepList';
 import { PREP_VIEW_WORDS } from './prepCard';
+import { replyIdOfTurn } from './linesSeen';
 import {
   SPACE_MODE_WORDS,
   afterChoice,
@@ -157,6 +158,8 @@ export interface ScreenTurn {
   parts: ReadbackParts | null;
   /** A 'you' turn's pasted text (2026-10-06), drawn as folded cards under its words. */
   pasted?: PastedBlockWire[];
+  /** WHEN-1 (29 Nov): Myu's turn's row id, to report it seen a second in view; absent for hers and words not drawn. */
+  replyId?: string;
   /**
    * 2026-10-29: in a meeting's conversation, what Myu offers for the list under its reply ("+ {text}", one press each);
    * `added` once it is on the list, `busy` while it goes. `note` under them when one did not go.
@@ -268,7 +271,9 @@ function shown(text: string): string {
 function screenTurn(t: SpaceTurn): ScreenTurn {
   const text = shown(t.text);
   const pasted = t.from === 'you' ? readPastedBlocks(t.pasted_blocks) : [];
-  return { key: t.turn_id, from: t.from, text, parts: readbackParts(text), ...(pasted.length ? { pasted } : {}) };
+  // WHEN-1: Myu's turn whose words are drawn carries its row's id (none for a locked one, or one shown at once with none yet).
+  const replyId = !isLockedText(t.text) && t.text.trim() ? replyIdOfTurn(t) : '';
+  return { key: t.turn_id, from: t.from, text, parts: readbackParts(text), ...(pasted.length ? { pasted } : {}), ...(replyId ? { replyId } : {}) };
 }
 
 /** The pasted characters a turn carried: with its words, what tells a turn shown ahead of the read from another. */
@@ -782,15 +787,16 @@ export class SpaceConversation {
     this.deps.onChange();
   }
 
-  private say(text: string): void {
-    this.local.push({ turn_id: `local-${++this.seq}`, from: 'myu', at: new Date((this.deps.now ?? Date.now)()).toISOString(), text });
+  /** Myu's words shown at once; under the id of its row when the answer named it (WHEN-1: reported seen by it). */
+  private say(text: string, replyId?: string): void {
+    this.local.push({ turn_id: replyId || `local-${++this.seq}`, from: 'myu', at: new Date((this.deps.now ?? Date.now)()).toISOString(), text });
   }
 
   private async run(steps: SpaceModeStep[]): Promise<void> {
     for (const step of steps) {
       switch (step.do) {
         case 'say':
-          this.say(step.text);
+          this.say(step.text, step.reply_chat_id);
           break;
         case 'reload':
           // The new ask is already a turn of the conversation; it is the ask on screen after this.

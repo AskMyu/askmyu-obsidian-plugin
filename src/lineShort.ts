@@ -26,16 +26,9 @@ export interface LineShort {
   cut: boolean;
 }
 
-/**
- * What must be seen before a yes stays in the short form, after the first two lines and before "read all" (2026-11-19). The server's own
- * `must_see` (an array of sentences on a send line, and on a draft where a yes follows), in the order given; for a server that sends no
- * field, matched on the line's own words:
- *   · a send line that cannot go ("Connect mail to Myu, or use a coding tool that can send to mail, so this can go."; as cut it sat
- *     behind "read all" and the first thing he met was "Send it"); it leaves when the server sends that sentence as a field of its own;
- *   · how the message goes ("Goes by mail from Myu, with your name on it.", "Goes through your …");
- *   · the send's mode: "This is a trial setup…" (nothing really sent) and "‹name› will not get this here…" (only listed recipients).
- */
-const MUST_SEE: readonly RegExp[] = [/so this can go\.$/, /^Goes (by mail from Myu|through your)\b/, /^This is a trial setup\b/, /\b(won't get it from here|will not get this here)\b/];
+// What must be seen before a yes stays in the short form, after the first two lines and before "read all" (2026-11-19): the server's own
+// `must_see` (an array of sentences on a send line, and on a draft where a yes follows), in the order given. Never matched on the line's
+// words (28 Nov): every line those sentences come on (one send, several under one yes) carries the field, and is shown whole besides.
 
 /**
  * Lines shown whole, never short (2026-11-19, the backend's renders for build 18): a send line's words are what the yes sends ("Send this
@@ -46,7 +39,7 @@ export const LINE_WHOLE_KINDS: readonly string[] = ['send', 'send_many', 'send_b
 
 /**
  * A line's words, short: the server's own short form where it gives one, else the first two lines, at most about 240 characters; then
- * what must be seen before a yes (`mustSee`, the server's; else matched on the words). `cut`: some of the words are still not shown.
+ * what must be seen before a yes (`mustSee`, the server's). `cut`: some of the words are still not shown.
  * Its question is never cut (2026-11-24, the operator: a question shown short was not one he could answer): a row of the short form cut
  * inside a question runs on to the question's end, and a question past the short form comes right after it, before what must be seen.
  * Only the words around a question are cut; the choices under the words are not these words, and stay whole on every surface.
@@ -61,10 +54,9 @@ export function lineShortForm(words: string | null | undefined, serverShort?: st
     .map((r) => toQuestionEnd(r, rows))
     .join('\n');
   // Each question not yet in sight, in the words' order; then what must be seen before a yes, right after the short form, before "read
-  // all": the server's, in its order; else matched.
+  // all": the server's, in its order.
   const asking = rows.map(questionOf).filter((q): q is string => !!q);
-  const given = Array.isArray(mustSee) ? mustSee.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean) : null;
-  const wanted = given ?? rows.filter((r) => MUST_SEE.some((m) => m.test(r)));
+  const wanted = Array.isArray(mustSee) ? mustSee.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean) : [];
   const kept = [...new Set([...asking, ...wanted])].filter((r) => !shortOf.includes(r));
   const short = kept.length ? `${shortOf}\n${kept.join('\n')}` : shortOf;
   return { short, cut: rows.some((r) => !short.includes(r)) };

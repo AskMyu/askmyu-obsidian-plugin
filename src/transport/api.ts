@@ -23,7 +23,7 @@ import type { GetCommitmentsResponse } from '../wire';
 import type { PastedBlockWire } from '../wire';
 import { normalizeCalendarEvents } from '../calendarMyu';
 import { readMenuMarks, type MenuItemKey, type MenuMarks } from '../menuMarks';
-import type { LinesSeenResponse } from '../linesSeen';
+import { replyIdOfAnswer, seenRequest, type LinesSeenResponse, type SeenShown } from '../linesSeen';
 import type { FeedbackFile } from '../feedbackFiles';
 import { IDENTITY_PATHS, type IdentityChangeResult, type LineIdentity, type UndoResult } from '../personIdentities';
 
@@ -266,8 +266,11 @@ export interface AskMyuApi {
    * while the server has no such door (404), or for a session that may only read (403 `scope_required`): there is
    * nothing to send again. Any other failure throws, so the caller reports them the next time they are in view.
    * Nothing is ever shown.
+   *
+   * Myu's replies (WHEN-1, 29 Nov) go in the same call (`chat_ids`); `line_ids` is always there, empty with replies alone,
+   * as today's server needs; `shown` says how they were before her: ids and these words only.
    */
-  markLinesSeen(lineIds: string[]): Promise<LinesSeenResponse | null>;
+  markLinesSeen(lineIds: string[], chatIds?: string[], shown?: SeenShown): Promise<LinesSeenResponse | null>;
   /** `GET /commitments` — what you owe and what is owed to you, between people (Today's "what you owe ▸"). */
   getCommitments(): Promise<ApiResponse<GetCommitmentsResponse>>;
   /**
@@ -789,6 +792,8 @@ export interface ChatTurnResult {
   canvas?: CanvasReply;
   /** How many pasted blocks the server received (2026-10-06); absent from a server without pasted text (pastedTextLost). */
   pasted_blocks_received?: number;
+  /** WHEN-1 (29 Nov): the id of the row that holds Myu's reply, when the answer names it (`replyIdOfAnswer`); none on a veiled answer. */
+  reply_id?: string;
 }
 
 /**
@@ -1026,6 +1031,8 @@ function parseCanvasSide(raw: unknown): CanvasReply | undefined {
 
 export function parseChatTurn(data: unknown): ChatTurnResult {
   if (!data || typeof data !== 'object') return { blocks: [] };
+  // The reply's own id, read before the dual envelope is opened (it may sit at the top or beside the reply).
+  const replyId = replyIdOfAnswer(data);
   let record = data as Record<string, unknown>;
   // The canvas side rides on the OUTER dual-mode envelope, beside `journal`.
   const canvas = parseCanvasSide(record.canvas);
@@ -1065,6 +1072,7 @@ export function parseChatTurn(data: unknown): ChatTurnResult {
   if (canvas) out.canvas = canvas;
   if (references.length) out.references = references;
   if (similar.length) out.similar_entries = similar;
+  if (replyId) out.reply_id = replyId;
   if (received !== undefined) out.pasted_blocks_received = received;
   return out;
 }
@@ -1148,6 +1156,10 @@ export type CardHeaderLite = NonNullable<CardSpecLite['header']>;
 /** `GET /myu/lines` — the lines under rows (slice 15). Loose so the builder maps. */
 export interface MyuLineLite {
   line_id: string;
+  /** What the line is about, as one key (the server's `dedupe_key`): two lines with the same key are the same line (28 Nov, `todayLines.ts`). */
+  dedupe_key?: string | null;
+  /** The thing the line is about, one key across producers (the server's `thing`). Opaque. */
+  thing?: string | null;
   subjects?: Array<{ type?: string; id?: string; occurrence_key?: string; label?: string }>;
   text?: string;
   needs_you?: boolean;
@@ -1519,9 +1531,9 @@ export class Api implements AskMyuApi {
     return menuMarksOf(await this.transport.post<unknown>('/myu/menu-marks/opened', { item }), 'menu marks opened');
   }
 
-  async markLinesSeen(lineIds: string[]): Promise<LinesSeenResponse | null> {
-    if (!lineIds.length) return null;
-    return linesSeenOf(await this.transport.post<LinesSeenResponse>('/myu/lines/seen', { line_ids: lineIds }));
+  async markLinesSeen(lineIds: string[], chatIds: string[] = [], shown?: SeenShown): Promise<LinesSeenResponse | null> {
+    if (!lineIds.length && !chatIds.length) return null;
+    return linesSeenOf(await this.transport.post<LinesSeenResponse>('/myu/lines/seen', seenRequest(lineIds, chatIds, shown)));
   }
 
   updateCommitment(commitmentId: string, change: { status?: string }) {

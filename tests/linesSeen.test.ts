@@ -10,11 +10,13 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
 
-import { Api, linesSeenOf } from '../src/transport/api';
+import { Api, linesSeenOf, parseChatTurn } from '../src/transport/api';
 import type { ApiResponse } from '../src/transport/index';
 import { MockApi } from '../src/transport/mock';
 import { LINE_SEEN_AFTER_MS, LINE_SEEN_AGAIN_AFTER_MS, LINE_SEEN_BATCH_MS, type LinesSeenResponse } from '../src/linesSeen';
-import { LINE_ID_ATTR, LinesInView, SeenWatcher, forgetAnswered, lineIdAttr, rowInView, type SeenDrawRecord, type SeenObservers, type SeenViewEntry } from '../src/linesSeenWatch';
+import { LINE_ID_ATTR, LinesInView, REPLY_ID_ATTR, SeenWatcher, forgetAnswered, lineIdAttr, replyIdAttr, rowInView, type SeenDrawRecord, type SeenObservers, type SeenViewEntry } from '../src/linesSeenWatch';
+import { loadConversation } from '../src/conversations';
+import { SpaceConversation } from '../src/spaceConversation';
 
 /** A clock by hand: timers fire when time is moved past them. */
 function clock() {
@@ -60,7 +62,7 @@ class El {
     return this.attrs[name] ?? null;
   }
   matches(_selector: string): boolean {
-    return LINE_ID_ATTR in this.attrs;
+    return LINE_ID_ATTR in this.attrs || REPLY_ID_ATTR in this.attrs;
   }
   querySelectorAll(_selector: string): El[] {
     return this.children.flatMap((c) => [...(c.matches('') ? [c] : []), ...c.querySelectorAll('')]);
@@ -576,3 +578,105 @@ test('through the watcher to the server: what was reported is recorded; a server
   await settle();
   assert.deepEqual(api.linesSeenReports, [['L1', 'L2'], ['L1', 'L3'], ['L4']]);
 });
+
+// ── WHEN-1 (29 Nov): Myu's replies, beside the lines, through the same door ─────────────────────────────────────────
+
+/** An element that draws one of Myu's replies, by the server's id for it. */
+const replyEl = (id: string): El => {
+  const el = new El();
+  el.attrs[REPLY_ID_ATTR] = id;
+  return el;
+};
+
+test('a reply in view for a second goes in the same report as a line seen with it; once per session; a reply alone carries no lines', async () => {
+  const c = clock();
+  const b = browser();
+  const sent: Array<[string[], string[]]> = [];
+  const w = new SeenWatcher({ send: async (lines, replies) => void sent.push([lines, replies]), timers: c, now: c.now, observers: b.observers });
+  const [line, reply, later] = [new El('L1'), replyEl('jc-myu-1'), replyEl('jc-myu-2')];
+  w.watch(asPane(new Pane().add(line, reply, later)));
+  b.shows(line, 1);
+  b.shows(reply, 1);
+  c.advance(LINE_SEEN_AFTER_MS - 1);
+  await settle();
+  assert.equal(sent.length, 0, 'not yet a second');
+  c.advance(1 + LINE_SEEN_BATCH_MS);
+  await settle();
+  assert.equal(JSON.stringify(sent), JSON.stringify([[['L1'], ['jc-myu-1']]]), 'one call carries both');
+  b.shows(reply, 0);
+  b.shows(reply, 1);
+  c.advance(LINE_SEEN_AGAIN_AFTER_MS + LINE_SEEN_AFTER_MS + LINE_SEEN_BATCH_MS);
+  await settle();
+  assert.equal(sent.length, 1, 'a reply once per session, however long');
+  b.shows(later, 0.3);
+  c.advance(LINE_SEEN_AFTER_MS + LINE_SEEN_BATCH_MS);
+  await settle();
+  assert.equal(sent.length, 1, 'less than half of it showing is not in view');
+  b.shows(later, 1);
+  c.advance(LINE_SEEN_AFTER_MS + LINE_SEEN_BATCH_MS);
+  await settle();
+  assert.equal(JSON.stringify(sent[1]), JSON.stringify([[], ['jc-myu-2']]));
+  assert.equal(JSON.stringify(replyIdAttr('jc-myu-1')), JSON.stringify({ 'data-chat-id': 'jc-myu-1' }));
+  assert.equal(JSON.stringify(replyIdAttr(undefined)), '{}', 'a reply with no id carries nothing');
+});
+
+test('the door with replies: today\'s server gets line_ids always (empty with replies alone), the lines alone as before; how they were shown goes with them', async () => {
+  const bodies: unknown[] = [];
+  const api = new Api({
+    get: async () => ({ ok: true, status: 200, data: {} }),
+    post: async (_p: string, body: unknown) => {
+      bodies.push(body);
+      return { ok: true, status: 200, data: { success: true, seen: [] } };
+    },
+  } as never);
+  const shown = { how: 'in_view' as const, client: 'askmyu-obsidian/0.1.8' };
+  await api.markLinesSeen(['L1'], [], shown);
+  await api.markLinesSeen([], ['jc-myu-1'], shown);
+  await api.markLinesSeen(['L2'], ['jc-myu-2'], shown);
+  assert.equal(await api.markLinesSeen([], [], shown), null, 'nothing to send is not sent');
+  assert.equal(
+    JSON.stringify(bodies),
+    JSON.stringify([
+      { line_ids: ['L1'], shown },
+      { line_ids: [], chat_ids: ['jc-myu-1'], shown },
+      { line_ids: ['L2'], chat_ids: ['jc-myu-2'], shown },
+    ]),
+  );
+});
+
+test('a reply\'s id in the chat pane: the answer\'s reply_chat_id, else Myu\'s own row read back; never a veiled answer\'s or her row\'s', async () => {
+  const blocks = [{ type: 'conversational', text: 'Noted for Friday.' }];
+  assert.equal(parseChatTurn({ journal_id: 'j1', content: JSON.stringify({ content: blocks }), reply_chat_id: 'jc-myu-3' }).reply_id, 'jc-myu-3');
+  assert.equal(parseChatTurn({ journal: { journal_id: 'j1', content: JSON.stringify({ content: blocks }) }, reply_chat_id: 'jc-myu-4', canvas: {} }).reply_id, 'jc-myu-4');
+  assert.equal(parseChatTurn({ journal_id: 'j1', content: JSON.stringify({ content: blocks }) }).reply_id, undefined, 'today\'s server: none');
+  assert.equal(parseChatTurn({ response_type: 'pointer', message: 'It is in your box.', reply_chat_id: 'jc-myu-5' }).reply_id, undefined, 'veiled: none');
+  const backend = {
+    getJournalChats: async () => ({
+      ok: true,
+      status: 200,
+      data: {
+        chats: [
+          { journal_chat_id: 'jc-hers-1', chatter_id: 'acct-mira', content: 'What did Rafa ask for?' },
+          { journal_chat_id: 'jc-myu-6', chatter_id: 'agent', content: JSON.stringify({ content: blocks }) },
+        ],
+      },
+    }),
+  };
+  const turns = await loadConversation({ backend: backend as never, key: null, accountId: 'acct-mira' } as never, 'j1');
+  assert.equal(JSON.stringify(turns.map((t) => [t.role, t.replyId ?? null])), JSON.stringify([['user', null], ['myu', 'jc-myu-6']]));
+});
+
+test('a subject\'s conversation: each of Myu\'s turns read back carries its row\'s id; her turns none', async () => {
+  const api = new MockApi();
+  const space = new SpaceConversation('s1', 'Door team', { backend: api, unlock: async () => true, openJournal: () => {}, onChange: () => {} });
+  await space.open();
+  await space.send('What did we decide last time?');
+  const s = space.screen();
+  const turns = [...s.turns, ...s.after];
+  const mine = turns.filter((t) => t.from === 'you');
+  const myus = turns.filter((t) => t.from === 'myu');
+  assert.ok(mine.length > 0 && myus.length > 0, 'both spoke');
+  assert.ok(mine.every((t) => t.replyId === undefined), 'her turns carry none');
+  assert.ok(myus.every((t) => t.replyId === t.key && !t.key.startsWith('local-')), 'Myu\'s turns carry their own ids');
+});
+

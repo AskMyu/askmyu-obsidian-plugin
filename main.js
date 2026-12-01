@@ -6937,14 +6937,17 @@ function lineNeedsYou(line2) {
   return !!line2.needs_you && (line2.state ?? "released") === "released";
 }
 function dedupeLines(lines) {
-  const seen = /* @__PURE__ */ new Set();
+  const keys = /* @__PURE__ */ new Set();
+  const words = /* @__PURE__ */ new Set();
   const out = [];
   for (const l of lines) {
     const text2 = (l.text ?? "").trim();
     if (!text2) continue;
-    const key = `${l.ask_kind ?? ""}|${text2}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const key = typeof l.dedupe_key === "string" ? l.dedupe_key.trim() : "";
+    const said = `${l.ask_kind ?? ""}|${text2}`;
+    if (key && keys.has(key) || words.has(said)) continue;
+    if (key) keys.add(key);
+    words.add(said);
     out.push(l);
   }
   return out;
@@ -8064,14 +8067,18 @@ ${line2}` : ""].join("\n").trimEnd();
       }
       const rows = [];
       if (textOf(data.stance)) rows.push(`  - **Stance** \u2014 ${textOf(data.stance)}`);
+      let quadrants = 0;
       const quadrant = (key, title) => {
         const items = listOf(data[key]);
-        if (items.length) rows.push(`  - **${title}**`, ...items.map((i) => `    - ${i}`));
+        if (!items.length) return;
+        rows.push(`  - **${title}**`, ...items.map((i) => `    - ${i}`));
+        quadrants += 1;
       };
       quadrant("what_they_want", "What they want");
       quadrant("what_they_can_block", "What they can block");
       quadrant("what_signals_their_stance", "What signals their stance");
       quadrant("your_leverage", "Your leverage");
+      if (quadrants > 0) rows.push("", "  *Myu's reading, from what you have seen*");
       return [line2, ...rows].join("\n");
     }
     case "team_grid": {
@@ -8969,7 +8976,7 @@ function vennOverlapLabel(own, setNames, setCount) {
 }
 
 // src/buildStamp.ts
-var BUILD_STAMP = true ? "0.1.8" : "dev";
+var BUILD_STAMP = true ? "0.1.9" : "dev";
 
 // src/calendarMyu.ts
 function isMyuCalendarEntry(e) {
@@ -9074,6 +9081,108 @@ function createVisitSince() {
     },
     reset() {
       before.clear();
+    }
+  };
+}
+
+// src/linesSeen.ts
+var LINE_SEEN_AFTER_MS = 1e3;
+var LINE_SEEN_BATCH_MS = 250;
+var LINE_SEEN_AGAIN_AFTER_MS = 6 * 60 * 60 * 1e3;
+function seenRequest(lineIds, chatIds = [], shown2) {
+  return { line_ids: [...lineIds], ...chatIds.length ? { chat_ids: [...chatIds] } : {}, ...shown2 ? { shown: shown2 } : {} };
+}
+function seenClient(name, version) {
+  const v = (version ?? "").trim();
+  const both = v ? `${name}/${v}` : name;
+  return /^[A-Za-z0-9][A-Za-z0-9._@+/-]{0,63}$/.test(both) ? both : name;
+}
+var isId = (v) => typeof v === "string" && v.trim() !== "";
+var veiled = (r) => r?.response_type === "pointer";
+var recordOf = (v) => v && typeof v === "object" ? v : null;
+function replyIdOfRow(row) {
+  const r = recordOf(row);
+  if (!r || r.chatter_id !== "agent" || veiled(r) || !isId(r.journal_chat_id)) return "";
+  return r.journal_chat_id;
+}
+function replyIdOfAnswer(answer) {
+  const top = recordOf(answer);
+  if (!top || veiled(top)) return "";
+  const inner = recordOf(top.journal);
+  if (veiled(inner)) return "";
+  const nested = inner?.reply_chat_id;
+  const id = isId(top.reply_chat_id) ? top.reply_chat_id : isId(nested) ? nested : "";
+  if (!id || id === top.journal_chat_id || inner && id === inner.journal_chat_id) return "";
+  return id;
+}
+function replyIdOfTurn(turn) {
+  if (!turn || turn.from !== "myu" || !isId(turn.turn_id) || turn.turn_id.startsWith("local-")) return "";
+  return turn.turn_id;
+}
+var hostSetTimer = setTimeout;
+var hostClearTimer = clearTimeout;
+function createSeenReporter(deps) {
+  const afterMs = deps.afterMs ?? LINE_SEEN_AFTER_MS;
+  const batchMs = deps.batchMs ?? LINE_SEEN_BATCH_MS;
+  const setTimer = deps.setTimer ?? hostSetTimer;
+  const clearTimer = deps.clearTimer ?? hostClearTimer;
+  const againAfterMs = deps.againAfterMs ?? LINE_SEEN_AGAIN_AFTER_MS;
+  const now = deps.now ?? (() => Date.now());
+  const done = { line: /* @__PURE__ */ new Map(), reply: /* @__PURE__ */ new Map() };
+  const waiting = { line: /* @__PURE__ */ new Map(), reply: /* @__PURE__ */ new Map() };
+  let queue = [];
+  let flushTimer = null;
+  const flush = () => {
+    flushTimer = null;
+    const items = queue;
+    queue = [];
+    if (!items.length) return;
+    const lineIds = items.filter(([kind]) => kind === "line").map(([, id]) => id);
+    const replyIds = items.filter(([kind]) => kind === "reply").map(([, id]) => id);
+    Promise.resolve().then(() => deps.send(lineIds, replyIds)).catch(() => {
+      for (const [kind, id] of items) done[kind].delete(id);
+    });
+  };
+  const stopWaiting = () => {
+    for (const kind of ["line", "reply"]) {
+      for (const timer of waiting[kind].values()) clearTimer(timer);
+      waiting[kind].clear();
+    }
+  };
+  return {
+    inView(id, kind = "line") {
+      if (!id || waiting[kind].has(id)) return;
+      const reported = done[kind].get(id);
+      if (reported !== void 0 && (kind === "reply" || now() - reported < againAfterMs)) return;
+      waiting[kind].set(
+        id,
+        setTimer(() => {
+          waiting[kind].delete(id);
+          done[kind].set(id, now());
+          queue.push([kind, id]);
+          if (flushTimer === null) flushTimer = setTimer(flush, batchMs);
+        }, afterMs)
+      );
+    },
+    outOfView(id, kind = "line") {
+      const timer = waiting[kind].get(id);
+      if (timer === void 0) return;
+      clearTimer(timer);
+      waiting[kind].delete(id);
+    },
+    allOutOfView() {
+      stopWaiting();
+    },
+    forget(lineId) {
+      done.line.delete(lineId);
+    },
+    reset() {
+      stopWaiting();
+      if (flushTimer !== null) clearTimer(flushTimer);
+      flushTimer = null;
+      queue = [];
+      done.line.clear();
+      done.reply.clear();
     }
   };
 }
@@ -9274,6 +9383,7 @@ function parseCanvasSide(raw) {
 }
 function parseChatTurn(data) {
   if (!data || typeof data !== "object") return { blocks: [] };
+  const replyId = replyIdOfAnswer(data);
   let record = data;
   const canvas = parseCanvasSide(record.canvas);
   const offer = record.offer && typeof record.offer === "object" ? record.offer : void 0;
@@ -9301,6 +9411,7 @@ function parseChatTurn(data) {
   if (canvas) out.canvas = canvas;
   if (references.length) out.references = references;
   if (similar.length) out.similar_entries = similar;
+  if (replyId) out.reply_id = replyId;
   if (received !== void 0) out.pasted_blocks_received = received;
   return out;
 }
@@ -9434,9 +9545,9 @@ var Api = class {
   async markMenuOpened(item) {
     return menuMarksOf(await this.transport.post("/myu/menu-marks/opened", { item }), "menu marks opened");
   }
-  async markLinesSeen(lineIds) {
-    if (!lineIds.length) return null;
-    return linesSeenOf(await this.transport.post("/myu/lines/seen", { line_ids: lineIds }));
+  async markLinesSeen(lineIds, chatIds = [], shown2) {
+    if (!lineIds.length && !chatIds.length) return null;
+    return linesSeenOf(await this.transport.post("/myu/lines/seen", seenRequest(lineIds, chatIds, shown2)));
   }
   updateCommitment(commitmentId, change) {
     return this.transport.post("/commitments/update", { commitment_id: commitmentId, ...change });
@@ -11905,7 +12016,8 @@ function afterTyped(res) {
   if (handled === "confirm" || handled === "clarify") {
     steps.push({ do: "reload", focus_line_id: res.space_mode?.line_id });
   } else {
-    if (content) steps.push({ do: "say", text: content });
+    const reply = replyIdOfAnswer(res);
+    if (content) steps.push({ do: "say", text: content, ...reply ? { reply_chat_id: reply } : {} });
     steps.push({ do: "reload" });
   }
   steps.push(...effectSteps(res.effects));
@@ -12584,7 +12696,8 @@ function shown(text2) {
 function screenTurn(t) {
   const text2 = shown(t.text);
   const pasted = t.from === "you" ? readPastedBlocks(t.pasted_blocks) : [];
-  return { key: t.turn_id, from: t.from, text: text2, parts: readbackParts(text2), ...pasted.length ? { pasted } : {} };
+  const replyId = !isLockedText(t.text) && t.text.trim() ? replyIdOfTurn(t) : "";
+  return { key: t.turn_id, from: t.from, text: text2, parts: readbackParts(text2), ...pasted.length ? { pasted } : {}, ...replyId ? { replyId } : {} };
 }
 var pastedChars = (t) => (t.pasted_blocks ?? []).reduce((sum, b) => sum + (typeof b?.text === "string" ? b.text.length : 0), 0);
 function carries(t, l) {
@@ -13030,14 +13143,15 @@ var SpaceConversation = class {
     }
     this.deps.onChange();
   }
-  say(text2) {
-    this.local.push({ turn_id: `local-${++this.seq}`, from: "myu", at: new Date((this.deps.now ?? Date.now)()).toISOString(), text: text2 });
+  /** Myu's words shown at once; under the id of its row when the answer named it (WHEN-1: reported seen by it). */
+  say(text2, replyId) {
+    this.local.push({ turn_id: replyId || `local-${++this.seq}`, from: "myu", at: new Date((this.deps.now ?? Date.now)()).toISOString(), text: text2 });
   }
   async run(steps) {
     for (const step of steps) {
       switch (step.do) {
         case "say":
-          this.say(step.text);
+          this.say(step.text, step.reply_chat_id);
           break;
         case "reload":
           this.focusLineId = step.focus_line_id ?? null;
@@ -13422,77 +13536,17 @@ var SpaceRetroPanel = class {
   }
 };
 
-// src/linesSeen.ts
-var LINE_SEEN_AFTER_MS = 1e3;
-var LINE_SEEN_BATCH_MS = 250;
-var LINE_SEEN_AGAIN_AFTER_MS = 6 * 60 * 60 * 1e3;
-var hostSetTimer = setTimeout;
-var hostClearTimer = clearTimeout;
-function createSeenReporter(deps) {
-  const afterMs = deps.afterMs ?? LINE_SEEN_AFTER_MS;
-  const batchMs = deps.batchMs ?? LINE_SEEN_BATCH_MS;
-  const setTimer = deps.setTimer ?? hostSetTimer;
-  const clearTimer = deps.clearTimer ?? hostClearTimer;
-  const againAfterMs = deps.againAfterMs ?? LINE_SEEN_AGAIN_AFTER_MS;
-  const now = deps.now ?? (() => Date.now());
-  const done = /* @__PURE__ */ new Map();
-  const waiting = /* @__PURE__ */ new Map();
-  let queue = [];
-  let flushTimer = null;
-  const flush = () => {
-    flushTimer = null;
-    const ids = queue;
-    queue = [];
-    if (!ids.length) return;
-    Promise.resolve().then(() => deps.send(ids)).catch(() => {
-      for (const id of ids) done.delete(id);
-    });
-  };
-  return {
-    inView(lineId) {
-      if (!lineId || waiting.has(lineId)) return;
-      const reported = done.get(lineId);
-      if (reported !== void 0 && now() - reported < againAfterMs) return;
-      waiting.set(
-        lineId,
-        setTimer(() => {
-          waiting.delete(lineId);
-          done.set(lineId, now());
-          queue.push(lineId);
-          if (flushTimer === null) flushTimer = setTimer(flush, batchMs);
-        }, afterMs)
-      );
-    },
-    outOfView(lineId) {
-      const timer = waiting.get(lineId);
-      if (timer === void 0) return;
-      clearTimer(timer);
-      waiting.delete(lineId);
-    },
-    allOutOfView() {
-      for (const timer of waiting.values()) clearTimer(timer);
-      waiting.clear();
-    },
-    forget(lineId) {
-      done.delete(lineId);
-    },
-    reset() {
-      for (const timer of waiting.values()) clearTimer(timer);
-      waiting.clear();
-      if (flushTimer !== null) clearTimer(flushTimer);
-      flushTimer = null;
-      queue = [];
-      done.clear();
-    }
-  };
-}
-
 // src/linesSeenWatch.ts
 var LINE_ID_ATTR = "data-line-id";
+var REPLY_ID_ATTR = "data-chat-id";
 function lineIdAttr(lineId) {
   return { [LINE_ID_ATTR]: lineId };
 }
-var SELECTOR = `[${LINE_ID_ATTR}]`;
+function replyIdAttr(replyId) {
+  return replyId ? { [REPLY_ID_ATTR]: replyId } : {};
+}
+var SELECTOR = `[${LINE_ID_ATTR}], [${REPLY_ID_ATTR}]`;
+var KINDS = ["line", "reply"];
 function rowInView(e) {
   if (!e.isIntersecting) return false;
   if (e.intersectionRatio >= 0.5) return true;
@@ -13501,54 +13555,58 @@ function rowInView(e) {
 var LinesInView = class {
   constructor(reporter) {
     this.reporter = reporter;
-    /** The elements in view, each with the line it carries and the pane it is in. */
-    this.showing = /* @__PURE__ */ new Map();
+    /** The elements in view, each with the line (or reply) it carries and the pane it is in. */
+    this.showing = { line: /* @__PURE__ */ new Map(), reply: /* @__PURE__ */ new Map() };
     /** The panes whose window is hidden. */
     this.hidden = /* @__PURE__ */ new Set();
   }
-  /** The element is in view, carrying this line. */
-  show(pane, el, id) {
-    const was = this.showing.get(el);
+  /** The element is in view, carrying this line (or this reply). */
+  show(pane, el, id, kind = "line") {
+    const was = this.showing[kind].get(el);
     if (was && was.id === id && was.pane === pane) return;
-    this.showing.set(el, { id, pane });
-    if (was && was.id !== id) this.settle(was.id);
-    this.settle(id);
+    this.showing[kind].set(el, { id, pane });
+    if (was && was.id !== id) this.settle(was.id, kind);
+    this.settle(id, kind);
   }
-  /** The element left the view: scrolled away, its tab behind another, redrawn, gone. */
-  hide(el) {
-    const was = this.showing.get(el);
-    if (!was) return;
-    this.showing.delete(el);
-    this.settle(was.id);
+  /** The element left the view: scrolled away, its tab behind another, redrawn, gone. With no kind, all it carried left. */
+  hide(el, kind) {
+    for (const k of kind ? [kind] : KINDS) {
+      const was = this.showing[k].get(el);
+      if (!was) continue;
+      this.showing[k].delete(el);
+      this.settle(was.id, k);
+    }
   }
   /** A pane's window was hidden, or came back: hidden, nothing in it is in view; back, the second starts again. */
   windowHidden(pane, hidden) {
     if (hidden === this.hidden.has(pane)) return;
     if (hidden) this.hidden.add(pane);
     else this.hidden.delete(pane);
-    for (const id of this.linesIn(pane)) this.settle(id);
+    for (const kind of KINDS) for (const id of this.linesIn(pane, kind)) this.settle(id, kind);
   }
   /** A pane closed: nothing in it is in view. */
   close(pane) {
-    const ids = this.linesIn(pane);
-    for (const [el, s2] of this.showing) if (s2.pane === pane) this.showing.delete(el);
+    const ids = KINDS.map((kind) => this.linesIn(pane, kind));
+    for (const kind of KINDS) for (const [el, s2] of this.showing[kind]) if (s2.pane === pane) this.showing[kind].delete(el);
     this.hidden.delete(pane);
-    for (const id of ids) this.settle(id);
+    KINDS.forEach((kind, i) => {
+      for (const id of ids[i]) this.settle(id, kind);
+    });
   }
-  linesIn(pane) {
+  linesIn(pane, kind) {
     const ids = /* @__PURE__ */ new Set();
-    for (const s2 of this.showing.values()) if (s2.pane === pane) ids.add(s2.id);
+    for (const s2 of this.showing[kind].values()) if (s2.pane === pane) ids.add(s2.id);
     return ids;
   }
-  /** Tell the reporter where the line stands now (it ignores what it already knows). */
-  settle(id) {
-    for (const s2 of this.showing.values()) {
+  /** Tell the reporter where the line (or reply) stands now (it ignores what it already knows). */
+  settle(id, kind) {
+    for (const s2 of this.showing[kind].values()) {
       if (s2.id === id && !this.hidden.has(s2.pane)) {
-        this.reporter.inView(id);
+        this.reporter.inView(id, kind);
         return;
       }
     }
-    this.reporter.outOfView(id);
+    this.reporter.outOfView(id, kind);
   }
 };
 var VIEW_STEPS = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
@@ -13558,7 +13616,7 @@ function browserObservers() {
     view: (report) => new IntersectionObserver((entries) => report(entries), { threshold: VIEW_STEPS }),
     draws: (pane, report) => {
       const mo = new MutationObserver((records) => report(records));
-      mo.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: [LINE_ID_ATTR] });
+      mo.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: [LINE_ID_ATTR, REPLY_ID_ATTR] });
       return mo;
     }
   };
@@ -13574,6 +13632,7 @@ function forgetAnswered(backend, forget) {
   };
 }
 var idOf = (el) => el.getAttribute(LINE_ID_ATTR) ?? "";
+var replyIdOf = (el) => el.getAttribute(REPLY_ID_ATTR) ?? "";
 function eachLineEl(node, fn) {
   if (node.nodeType !== 1) return;
   const el = node;
@@ -13601,9 +13660,14 @@ var SeenWatcher = class {
     if (!observers) return;
     const view = observers.view((entries) => {
       for (const e of entries) {
-        const id = e.target.isConnected === false ? "" : idOf(e.target);
-        if (id && rowInView(e)) this.lines.show(pane, e.target, id);
-        else this.lines.hide(e.target);
+        const detached = e.target.isConnected === false;
+        const inView = !detached && rowInView(e);
+        const id = detached ? "" : idOf(e.target);
+        if (id && inView) this.lines.show(pane, e.target, id);
+        else this.lines.hide(e.target, "line");
+        const reply = detached ? "" : replyIdOf(e.target);
+        if (reply && inView) this.lines.show(pane, e.target, reply, "reply");
+        else this.lines.hide(e.target, "reply");
       }
     });
     const found = (el) => view.observe(el);
@@ -13616,7 +13680,7 @@ var SeenWatcher = class {
         if (r.type === "attributes") {
           const el = r.target;
           gone(el);
-          if (idOf(el)) found(el);
+          if (idOf(el) || replyIdOf(el)) found(el);
           continue;
         }
         Array.from(r.removedNodes).forEach((n) => eachLineEl(n, gone));
@@ -13717,7 +13781,6 @@ var LINE_SHORT_ON = true;
 var LINE_SHORT_LINES = 2;
 var LINE_SHORT_CHARS = 240;
 var LINE_MORE_WORD = "read all";
-var MUST_SEE = [/so this can go\.$/, /^Goes (by mail from Myu|through your)\b/, /^This is a trial setup\b/, /\b(won't get it from here|will not get this here)\b/];
 var LINE_WHOLE_KINDS = ["send", "send_many", "send_batch"];
 function lineShortForm(words, serverShort, mustSee, kind) {
   const whole2 = (words ?? "").trim();
@@ -13726,8 +13789,7 @@ function lineShortForm(words, serverShort, mustSee, kind) {
   const rows = whole2.split("\n").map((r) => r.trim()).filter(Boolean);
   const shortOf = (own && own.length < whole2.length ? own : cutOf(whole2)).split("\n").map((r) => toQuestionEnd(r, rows)).join("\n");
   const asking = rows.map(questionOf).filter((q) => !!q);
-  const given = Array.isArray(mustSee) ? mustSee.map((s2) => typeof s2 === "string" ? s2.trim() : "").filter(Boolean) : null;
-  const wanted = given ?? rows.filter((r) => MUST_SEE.some((m) => m.test(r)));
+  const wanted = Array.isArray(mustSee) ? mustSee.map((s2) => typeof s2 === "string" ? s2.trim() : "").filter(Boolean) : [];
   const kept = [.../* @__PURE__ */ new Set([...asking, ...wanted])].filter((r) => !shortOf.includes(r));
   const short = kept.length ? `${shortOf}
 ${kept.join("\n")}` : shortOf;
@@ -19611,6 +19673,8 @@ var _MockApi = class _MockApi {
     this.linesSeenDoor = true;
     this.linesSeenReports = [];
     this.linesSeen = /* @__PURE__ */ new Set();
+    /** WHEN-1: the replies of Myu's the server has marked so far (first time only, as lines). */
+    this.repliesSeen = /* @__PURE__ */ new Set();
     /** The commitments between people (`GET /commitments`); none by default. A test sets them. */
     this.myuCommitments = [];
     /** The spaces this example account belongs to; a test can empty it or fail the call (`spacesFail`). */
@@ -20203,13 +20267,15 @@ var _MockApi = class _MockApi {
     this.menuMarks = withOpened(this.menuMarks, item);
     return readMenuMarks(this.menuMarks);
   }
-  async markLinesSeen(lineIds) {
+  async markLinesSeen(lineIds, chatIds = []) {
     if (this.state.offline) throw new Error("lines seen: offline");
-    if (!lineIds.length || !this.linesSeenDoor) return null;
-    this.linesSeenReports.push([...lineIds]);
+    if (!lineIds.length && !chatIds.length || !this.linesSeenDoor) return null;
+    if (lineIds.length) this.linesSeenReports.push([...lineIds]);
     const fresh = lineIds.filter((id) => !this.linesSeen.has(id));
     for (const id of fresh) this.linesSeen.add(id);
-    return { success: true, seen: fresh };
+    const freshReplies = chatIds.filter((id) => !this.repliesSeen.has(id));
+    for (const id of freshReplies) this.repliesSeen.add(id);
+    return { success: true, seen: fresh, ...chatIds.length ? { seen_chats: freshReplies } : {} };
   }
   async getCommitments() {
     const offline = this.guard();
@@ -24432,7 +24498,8 @@ async function loadConversation(deps, journalId, opening, onOffer) {
     if (!content.trim() && pasted.length === 0) continue;
     const parsed = parseChatTurn({ content });
     if (parsed.blocks.length > 0 && content.trim().startsWith("{")) {
-      turns.push({ role: "myu", blocks: parsed.blocks, references: parsed.references });
+      const replyId = replyIdOfRow(chat);
+      turns.push({ role: "myu", blocks: parsed.blocks, references: parsed.references, ...replyId ? { replyId } : {} });
     } else {
       const at = parseWhen(chat.timestamp);
       turns.push({ role: "user", text: content, ...pasted.length ? { pasted } : {}, ...at ? { at: at.toISOString() } : {} });
@@ -24527,7 +24594,7 @@ function renderSpaceConversation(thread, composer, screen, on) {
       if (turn.pasted?.length) renderPastedCards(you, turn.pasted, on.pasted?.expanded(turn.key) ?? /* @__PURE__ */ new Set(), (id, open) => on.pasted?.toggle(turn.key, id, open));
       return;
     }
-    const myu = thread.createDiv({ cls: "myu-chat-myu" });
+    const myu = thread.createDiv({ cls: "myu-chat-myu", attr: replyIdAttr(turn.replyId) });
     myu.createDiv({ cls: "myu-whisper", text: "myu" });
     renderWords(myu, turn.text, turn.parts, "myu-voice");
     if (turn.offers?.length) renderListOffers(myu, turn.offers, turn.offersNote ?? null, on.addOffer);
@@ -25119,7 +25186,7 @@ var ChatView = class extends import_obsidian37.ItemView {
       void this.plugin.keepCanvasIfAlwaysOn(liveId, res.data.canvas?.summary_text ?? "");
       void this.fetchInlineOffer(liveId);
     }
-    this.turns.push({ role: "myu", blocks, references: res.data.references, related: res.data.similar_entries });
+    this.turns.push({ role: "myu", blocks, references: res.data.references, related: res.data.similar_entries, ...res.data.reply_id && blocks.length ? { replyId: res.data.reply_id } : {} });
     void this.checkLinkedInAsk();
     for (const b of blocks) {
       if (b.type === "composition_offer" && b.composition_id) void this.plugin.keepCanvasIfAlwaysOn(b.composition_id, b.summary_text ?? "");
@@ -25403,7 +25470,7 @@ var ChatView = class extends import_obsidian37.ItemView {
         }
         continue;
       }
-      const myu = thread.createDiv({ cls: "myu-chat-myu" });
+      const myu = thread.createDiv({ cls: "myu-chat-myu", attr: replyIdAttr(turn.replyId) });
       myu.createDiv({ cls: "myu-whisper", text: "myu" });
       const opening = index === 0 ? this.openingLine : null;
       if (turn.text) myu.createDiv({ cls: "myu-voice", text: turn.text, ...opening ? { attr: lineIdAttr(opening.line_id) } : {} });
@@ -29184,7 +29251,7 @@ var AskMyuPlugin = class extends import_obsidian58.Plugin {
      * Today's row and in its conversation is reported once. Nothing changes while the server has no door.
      * See linesSeenWatch.ts.
      */
-    this.linesSeen = new SeenWatcher({ send: (lineIds) => this.reportLinesSeen(lineIds) });
+    this.linesSeen = new SeenWatcher({ send: (lineIds, replyIds) => this.reportLinesSeen(lineIds, replyIds) });
     /**
      * The transport hit a wall a fresh session (401) or a fresh escrow (403 enc)
      * clears. Let the machine try; when it worked, the refused request is sent
@@ -29290,10 +29357,13 @@ var AskMyuPlugin = class extends import_obsidian58.Plugin {
     /** The always-keep switch, honoured from outside the pane. Once per id per session. */
     this.keptCanvasIds = /* @__PURE__ */ new Set();
   }
-  /** The report itself: only signed in and past the terms; otherwise the lines are reported the next time they are in view. */
-  reportLinesSeen(lineIds) {
+  /**
+   * The report itself: only signed in and past the terms; otherwise the lines (and Myu's replies, WHEN-1) are reported the
+   * next time they are in view. A second in view, in the vault, by the plugin's name and version: ids and these words only.
+   */
+  reportLinesSeen(lineIds, replyIds = []) {
     if (this.unlock?.current !== "unlocked" || this.termsStanding() === "gated") return Promise.reject(new Error("lines seen: not signed in"));
-    return this.backend.markLinesSeen(lineIds);
+    return this.backend.markLinesSeen(lineIds, replyIds, { how: "in_view", client: seenClient("askmyu-obsidian", this.manifest?.version) });
   }
   async loadFeatures() {
     const res = await this.backend.getFeatures().catch(() => null);

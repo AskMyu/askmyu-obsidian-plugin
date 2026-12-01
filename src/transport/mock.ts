@@ -688,14 +688,18 @@ export class MockApi implements AskMyuApi {
   linesSeenDoor = true;
   linesSeenReports: string[][] = [];
   linesSeen = new Set<string>();
+  /** WHEN-1: the replies of Myu's the server has marked so far (first time only, as lines). */
+  repliesSeen = new Set<string>();
 
-  async markLinesSeen(lineIds: string[]): Promise<LinesSeenResponse | null> {
+  async markLinesSeen(lineIds: string[], chatIds: string[] = []): Promise<LinesSeenResponse | null> {
     if (this.state.offline) throw new Error('lines seen: offline');
-    if (!lineIds.length || !this.linesSeenDoor) return null;
-    this.linesSeenReports.push([...lineIds]);
+    if ((!lineIds.length && !chatIds.length) || !this.linesSeenDoor) return null;
+    if (lineIds.length) this.linesSeenReports.push([...lineIds]);
     const fresh = lineIds.filter((id) => !this.linesSeen.has(id));
     for (const id of fresh) this.linesSeen.add(id);
-    return { success: true, seen: fresh };
+    const freshReplies = chatIds.filter((id) => !this.repliesSeen.has(id));
+    for (const id of freshReplies) this.repliesSeen.add(id);
+    return { success: true, seen: fresh, ...(chatIds.length ? { seen_chats: freshReplies } : {}) };
   }
 
   /** The commitments between people (`GET /commitments`); none by default. A test sets them. */

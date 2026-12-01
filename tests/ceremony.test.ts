@@ -1227,6 +1227,24 @@ test('every web component type renders in the vault — all 50, from the real sh
   }
 });
 
+test('the stakeholder note: the four labels as they are, Myu’s reading under them; nothing under the four, no line (28 Nov)', async () => {
+  const { buildCompositionMarkdown } = await import('../src/vault/myuFiles');
+  const note = (data: Record<string, unknown>): string =>
+    buildCompositionMarkdown({ id: 'sh', components: [{ id: 'p', type: 'person_card', variant: 'stakeholder', data: { name: 'Tamsin Rook', stance: 'skeptical', ...data } }] } as never, () => null);
+  const four = note({
+    what_they_want: ['a calm quarter'],
+    what_they_can_block: ['the hire'],
+    what_signals_their_stance: [{ weight: 'strong', text: 'asked twice for the numbers' }],
+    your_leverage: ['the pilot went well'],
+  });
+  for (const label of ['**What they want**', '**What they can block**', '**What signals their stance**', '**Your leverage**']) assert.equal(four.includes(label), true, label);
+  assert.equal(four.includes("    - the pilot went well\n\n  *Myu's reading, from what you have seen*"), true, 'under the four');
+  assert.equal(note({ what_they_can_block: ['the hire'] }).includes("*Myu's reading, from what you have seen*"), true, 'one of the four is enough');
+  const none = note({});
+  assert.equal(none.includes("Myu's reading"), false);
+  assert.equal(none.includes('**Stance** — skeptical'), true, 'the card still draws');
+});
+
 test('a resumed conversation finds its canvas — the call the stored turns cannot make', async () => {
   const { canvasOnResume, Api } = await import('../src/transport/api');
 

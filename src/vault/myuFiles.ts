@@ -924,14 +924,20 @@ export function componentMarkdown(
       // Stakeholder mode: the four quadrants are the whole point of the card.
       const rows: string[] = [];
       if (textOf(data.stance)) rows.push(`  - **Stance** — ${textOf(data.stance)}`);
+      let quadrants = 0;
       const quadrant = (key: string, title: string) => {
         const items = listOf(data[key]);
-        if (items.length) rows.push(`  - **${title}**`, ...items.map((i) => `    - ${i}`));
+        if (!items.length) return;
+        rows.push(`  - **${title}**`, ...items.map((i) => `    - ${i}`));
+        quadrants += 1;
       };
       quadrant('what_they_want', 'What they want');
       quadrant('what_they_can_block', 'What they can block');
       quadrant('what_signals_their_stance', 'What signals their stance');
       quadrant('your_leverage', 'Your leverage');
+      // Under the four (28 Nov, provisional words), as the web's card says it: what they hold is Myu's reading of the person. The server
+      // sends no source for an item, so the line stands alone.
+      if (quadrants > 0) rows.push('', "  *Myu's reading, from what you have seen*");
       return [line, ...rows].join('\n');
     }
     case 'team_grid': {

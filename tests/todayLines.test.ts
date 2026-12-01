@@ -74,6 +74,22 @@ test('the same words twice show once, and a line with no words is dropped', () =
   assert.equal(stackOf(lines).count, null);
 });
 
+test('the same line (28 Nov, mended after the read): the same key whatever the words, or the same kind and words whatever the keys; Today’s "and N more" does not grow', () => {
+  // Same key, different words: one line, the first.
+  const twice = [line(dana, 'You owe Dana a reply.', { dedupe_key: 'ask:a-1' }), line(dana, 'Dana is still waiting on your reply.', { dedupe_key: 'ask:a-1' })];
+  assert.equal(dedupeLines(twice).length, 1);
+  assert.equal(dedupeLines(twice)[0].text, 'You owe Dana a reply.', 'the first, in the server’s order');
+  assert.equal(stackOf(twice).rest.length, 0);
+  assert.equal(stackOf(twice).count, null);
+  // Different keys, the same kind and words (a key that carries the day): one line.
+  const days = [line(dana, 'You owe Dana a reply.', { dedupe_key: 'ask:a-2:2026-11-27' }), line(dana, 'You owe Dana a reply.', { dedupe_key: 'ask:a-2:2026-11-28' })];
+  assert.equal(dedupeLines(days).length, 1);
+  assert.equal(stackOf(days).rest.length, 0);
+  // A key on one and none on the other, the same words: one line; other words under other keys: each its own.
+  assert.equal(dedupeLines([line(dana, 'Same words.'), line(dana, 'Same words.', { dedupe_key: 'goal:g-1' })]).length, 1);
+  assert.equal(dedupeLines([line(dana, 'One thing.', { dedupe_key: 'k-1' }), line(dana, 'Another thing.', { dedupe_key: 'k-2' })]).length, 2);
+});
+
 test('needs_you only counts on a released line; a server that sends no state counts as released', () => {
   const held = groupBySubject([line(dana, 'Held.', { needs_you: true, state: 'held' })]);
   assert.equal(held[0].needsYou, false);

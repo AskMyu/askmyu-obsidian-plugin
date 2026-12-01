@@ -37,7 +37,7 @@ import { canvasOnResume, canvasesOnResume, type ChatCanvasOptions, type Delivere
 import { pressLineButton, type LineButton, type LineUi } from '../lineAnswers';
 import { renderLineAsk } from './lineAsk';
 import { peopleFinder } from '../identityLines';
-import { lineIdAttr } from '../linesSeenWatch';
+import { lineIdAttr, replyIdAttr } from '../linesSeenWatch';
 import type { CompositionSpecLite, CompositionComponentLite } from '../wire';
 import { renderComponentActions } from './canvasActions';
 import { canvasAsksLine } from './canvasAsks';
@@ -69,6 +69,8 @@ export interface ChatTurn {
   references?: SourceReferenceLite[];
   /** Related journal entries — the web's similar-entries list under a first reply. */
   related?: Array<{ journal_id?: string; content_preview?: string }>;
+  /** WHEN-1 (29 Nov): Myu's reply's row id (from the answer, or the row read back), to report it seen a second in view. */
+  replyId?: string;
 }
 
 export interface ChatSeed {
@@ -536,7 +538,7 @@ export class ChatView extends ItemView {
       // carries it, it renders IN the thread (unless the panel already shows it).
       void this.fetchInlineOffer(liveId);
     }
-    this.turns.push({ role: 'myu', blocks, references: res.data.references, related: res.data.similar_entries });
+    this.turns.push({ role: 'myu', blocks, references: res.data.references, related: res.data.similar_entries, ...(res.data.reply_id && blocks.length ? { replyId: res.data.reply_id } : {}) });
     void this.checkLinkedInAsk();
     // A live offer from THIS chat: keep it if the switch is on. The SSE event
     // usually beats us to it; keepOnce makes the second call a no-op.
@@ -881,7 +883,8 @@ export class ChatView extends ItemView {
         }
         continue;
       }
-      const myu = thread.createDiv({ cls: 'myu-chat-myu' });
+      // Myu's reply carries its row's id (WHEN-1): in view for a second, it is reported as seen (linesSeenWatch.ts).
+      const myu = thread.createDiv({ cls: 'myu-chat-myu', attr: replyIdAttr(turn.replyId) });
       myu.createDiv({ cls: 'myu-whisper', text: 'myu' });
       // The line this conversation opened on: its words carry its id, to be reported as seen.
       const opening = index === 0 ? this.openingLine : null;

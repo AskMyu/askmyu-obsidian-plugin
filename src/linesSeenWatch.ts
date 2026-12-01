@@ -18,20 +18,32 @@
  *
  * No host API here: `rowInView` and `LinesInView` are plain logic, and `SeenWatcher` takes the browser's observers,
  * the timers and the clock (a test hands in its own).
+ *
+ * Myu's replies the same way (WHEN-1, 29 Nov): the element that draws one of Myu's replies, in the chat pane or a
+ * subject's conversation, carries the server's id for it (`data-chat-id`, `replyIdAttr`). A second in view, it goes in
+ * the same report as the lines seen with it; once per session; a failed report puts it back.
  */
 
-import { createSeenReporter, type SeenReporter } from './linesSeen';
+import { createSeenReporter, type SeenKind, type SeenReporter } from './linesSeen';
 import type { AskMyuApi } from './transport/api';
 
 /** The attribute a pane puts on the element that draws a line's words. */
 export const LINE_ID_ATTR = 'data-line-id';
+/** The attribute a pane puts on the element that draws one of Myu's replies (WHEN-1): the server's id for it. */
+export const REPLY_ID_ATTR = 'data-chat-id';
 
 /** The same, as what a pane spreads into an element's `attr`. */
 export function lineIdAttr(lineId: string): Record<string, string> {
   return { [LINE_ID_ATTR]: lineId };
 }
 
-const SELECTOR = `[${LINE_ID_ATTR}]`;
+/** A reply's id as what a pane spreads into an element's `attr`; nothing for a reply with no id. */
+export function replyIdAttr(replyId: string | null | undefined): Record<string, string> {
+  return replyId ? { [REPLY_ID_ATTR]: replyId } : {};
+}
+
+const SELECTOR = `[${LINE_ID_ATTR}], [${REPLY_ID_ATTR}]`;
+const KINDS: readonly SeenKind[] = ['line', 'reply'];
 
 /** How much of an element is showing, as the browser reports it (an IntersectionObserverEntry's fields). */
 export interface SeenEntry {
@@ -52,32 +64,34 @@ export function rowInView(e: SeenEntry): boolean {
 /**
  * The lines in view now, across the plugin's panes. A line is in view while some element showing it is, in a pane
  * whose window is not hidden (a line can be on Today's row and in its conversation at once); the reporter is told
- * when that starts and when it stops.
+ * when that starts and when it stops. Myu's replies the same way, apart from the lines (`kind: 'reply'`).
  */
 export class LinesInView {
-  /** The elements in view, each with the line it carries and the pane it is in. */
-  private showing = new Map<object, { id: string; pane: object }>();
+  /** The elements in view, each with the line (or reply) it carries and the pane it is in. */
+  private showing: Record<SeenKind, Map<object, { id: string; pane: object }>> = { line: new Map(), reply: new Map() };
   /** The panes whose window is hidden. */
   private hidden = new Set<object>();
 
   constructor(private reporter: Pick<SeenReporter, 'inView' | 'outOfView'>) {}
 
-  /** The element is in view, carrying this line. */
-  show(pane: object, el: object, id: string): void {
-    const was = this.showing.get(el);
+  /** The element is in view, carrying this line (or this reply). */
+  show(pane: object, el: object, id: string, kind: SeenKind = 'line'): void {
+    const was = this.showing[kind].get(el);
     if (was && was.id === id && was.pane === pane) return;
-    this.showing.set(el, { id, pane });
+    this.showing[kind].set(el, { id, pane });
     // An element drawn again for another line: the line it carried before left with it.
-    if (was && was.id !== id) this.settle(was.id);
-    this.settle(id);
+    if (was && was.id !== id) this.settle(was.id, kind);
+    this.settle(id, kind);
   }
 
-  /** The element left the view: scrolled away, its tab behind another, redrawn, gone. */
-  hide(el: object): void {
-    const was = this.showing.get(el);
-    if (!was) return;
-    this.showing.delete(el);
-    this.settle(was.id);
+  /** The element left the view: scrolled away, its tab behind another, redrawn, gone. With no kind, all it carried left. */
+  hide(el: object, kind?: SeenKind): void {
+    for (const k of kind ? [kind] : KINDS) {
+      const was = this.showing[k].get(el);
+      if (!was) continue;
+      this.showing[k].delete(el);
+      this.settle(was.id, k);
+    }
   }
 
   /** A pane's window was hidden, or came back: hidden, nothing in it is in view; back, the second starts again. */
@@ -85,32 +99,34 @@ export class LinesInView {
     if (hidden === this.hidden.has(pane)) return;
     if (hidden) this.hidden.add(pane);
     else this.hidden.delete(pane);
-    for (const id of this.linesIn(pane)) this.settle(id);
+    for (const kind of KINDS) for (const id of this.linesIn(pane, kind)) this.settle(id, kind);
   }
 
   /** A pane closed: nothing in it is in view. */
   close(pane: object): void {
-    const ids = this.linesIn(pane);
-    for (const [el, s] of this.showing) if (s.pane === pane) this.showing.delete(el);
+    const ids = KINDS.map((kind) => this.linesIn(pane, kind));
+    for (const kind of KINDS) for (const [el, s] of this.showing[kind]) if (s.pane === pane) this.showing[kind].delete(el);
     this.hidden.delete(pane);
-    for (const id of ids) this.settle(id);
+    KINDS.forEach((kind, i) => {
+      for (const id of ids[i]) this.settle(id, kind);
+    });
   }
 
-  private linesIn(pane: object): Set<string> {
+  private linesIn(pane: object, kind: SeenKind): Set<string> {
     const ids = new Set<string>();
-    for (const s of this.showing.values()) if (s.pane === pane) ids.add(s.id);
+    for (const s of this.showing[kind].values()) if (s.pane === pane) ids.add(s.id);
     return ids;
   }
 
-  /** Tell the reporter where the line stands now (it ignores what it already knows). */
-  private settle(id: string): void {
-    for (const s of this.showing.values()) {
+  /** Tell the reporter where the line (or reply) stands now (it ignores what it already knows). */
+  private settle(id: string, kind: SeenKind): void {
+    for (const s of this.showing[kind].values()) {
       if (s.id === id && !this.hidden.has(s.pane)) {
-        this.reporter.inView(id);
+        this.reporter.inView(id, kind);
         return;
       }
     }
-    this.reporter.outOfView(id);
+    this.reporter.outOfView(id, kind);
   }
 }
 
@@ -145,7 +161,7 @@ function browserObservers(): SeenObservers | null {
     view: (report) => new IntersectionObserver((entries) => report(entries), { threshold: VIEW_STEPS }),
     draws: (pane, report) => {
       const mo = new MutationObserver((records) => report(records));
-      mo.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: [LINE_ID_ATTR] });
+      mo.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: [LINE_ID_ATTR, REPLY_ID_ATTR] });
       return mo;
     },
   };
@@ -157,8 +173,11 @@ export interface SeenTimers {
 }
 
 export interface SeenWatcherDeps {
-  /** Sends the report. A rejection leaves its lines to be reported the next time they are in view; nothing is shown. */
-  send: (lineIds: string[]) => Promise<unknown>;
+  /**
+   * Sends the report: the lines and Myu's replies seen together. A rejection leaves them to be reported the next time
+   * they are in view; nothing is shown.
+   */
+  send: (lineIds: string[], replyIds: string[]) => Promise<unknown>;
   timers?: SeenTimers;
   /** The clock (ms), for how long ago a line was reported; a test hands in its own. */
   now?: () => number;
@@ -182,8 +201,9 @@ export function forgetAnswered(backend: Pick<AskMyuApi, 'answerMyuLine'>, forget
 }
 
 const idOf = (el: Element): string => el.getAttribute(LINE_ID_ATTR) ?? '';
+const replyIdOf = (el: Element): string => el.getAttribute(REPLY_ID_ATTR) ?? '';
 
-/** Every element under a drawn (or removed) node that carries a line's id, the node itself among them. */
+/** Every element under a drawn (or removed) node that carries a line's id (or a reply's), the node itself among them. */
 function eachLineEl(node: Node, fn: (el: Element) => void): void {
   if (node.nodeType !== 1) return;
   const el = node as Element;
@@ -219,9 +239,14 @@ export class SeenWatcher {
     const view = observers.view((entries) => {
       for (const e of entries) {
         // A report that was on its way when its row was redrawn says nothing about the row that replaced it.
-        const id = e.target.isConnected === false ? '' : idOf(e.target);
-        if (id && rowInView(e)) this.lines.show(pane, e.target, id);
-        else this.lines.hide(e.target);
+        const detached = e.target.isConnected === false;
+        const inView = !detached && rowInView(e);
+        const id = detached ? '' : idOf(e.target);
+        if (id && inView) this.lines.show(pane, e.target, id);
+        else this.lines.hide(e.target, 'line');
+        const reply = detached ? '' : replyIdOf(e.target);
+        if (reply && inView) this.lines.show(pane, e.target, reply, 'reply');
+        else this.lines.hide(e.target, 'reply');
       }
     });
     const found = (el: Element): void => view.observe(el);
@@ -235,7 +260,7 @@ export class SeenWatcher {
           // An element drawn again for another line: it is looked at afresh.
           const el = r.target as Element;
           gone(el);
-          if (idOf(el)) found(el);
+          if (idOf(el) || replyIdOf(el)) found(el);
           continue;
         }
         Array.from(r.removedNodes).forEach((n) => eachLineEl(n, gone));

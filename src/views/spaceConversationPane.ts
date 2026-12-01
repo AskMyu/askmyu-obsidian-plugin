@@ -22,7 +22,7 @@ import { SPACE_MODE_WORDS, type ReadbackParts } from '../spaceModeLogic';
 import { LINE_CONVERSATION_WORDS, MEETING_CONVERSATION_WORDS, type ScreenAsk, type SpaceScreen } from '../spaceConversation';
 import { SPACE_RETRO_WORDS, type RetroPanelScreen } from '../spaceRetro';
 import { attachPasteListeners, isUndoKey, renderPastedCards, renderPastedRow } from './pastedChips';
-import { lineIdAttr } from '../linesSeenWatch';
+import { lineIdAttr, replyIdAttr } from '../linesSeenWatch';
 import { PREP_LIST_WORDS } from '../prepList';
 import type { ScreenOffer } from '../spaceConversation';
 
@@ -189,7 +189,8 @@ export function renderSpaceConversation(
       if (turn.pasted?.length) renderPastedCards(you, turn.pasted, on.pasted?.expanded(turn.key) ?? new Set(), (id, open) => on.pasted?.toggle(turn.key, id, open));
       return;
     }
-    const myu = thread.createDiv({ cls: 'myu-chat-myu' });
+    // Myu's turn carries its row's id (WHEN-1): in view for a second, it is reported as seen (linesSeenWatch.ts).
+    const myu = thread.createDiv({ cls: 'myu-chat-myu', attr: replyIdAttr(turn.replyId) });
     myu.createDiv({ cls: 'myu-whisper', text: 'myu' });
     renderWords(myu, turn.text, turn.parts, 'myu-voice');
     if (turn.offers?.length) renderListOffers(myu, turn.offers, turn.offersNote ?? null, on.addOffer);

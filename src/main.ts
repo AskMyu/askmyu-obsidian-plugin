@@ -85,6 +85,7 @@ import { conversationSubjectType, type ConversationSubjectType } from './spaceCo
 import { MenuMarksKeeper, todayPaneMarks } from './menuMarksBar';
 import type { MenuItemKey } from './menuMarks';
 import { SeenWatcher, forgetAnswered } from './linesSeenWatch';
+import { seenClient } from './linesSeen';
 
 /** At most one recovery-triggered repaint this often — a server that keeps refusing must not loop the pane. */
 const RECOVERY_REPAINT_MS = 30_000;
@@ -143,12 +144,15 @@ export default class AskMyuPlugin extends Plugin {
    * Today's row and in its conversation is reported once. Nothing changes while the server has no door.
    * See linesSeenWatch.ts.
    */
-  linesSeen = new SeenWatcher({ send: (lineIds) => this.reportLinesSeen(lineIds) });
+  linesSeen = new SeenWatcher({ send: (lineIds, replyIds) => this.reportLinesSeen(lineIds, replyIds) });
 
-  /** The report itself: only signed in and past the terms; otherwise the lines are reported the next time they are in view. */
-  private reportLinesSeen(lineIds: string[]): Promise<unknown> {
+  /**
+   * The report itself: only signed in and past the terms; otherwise the lines (and Myu's replies, WHEN-1) are reported the
+   * next time they are in view. A second in view, in the vault, by the plugin's name and version: ids and these words only.
+   */
+  private reportLinesSeen(lineIds: string[], replyIds: string[] = []): Promise<unknown> {
     if (this.unlock?.current !== 'unlocked' || this.termsStanding() === 'gated') return Promise.reject(new Error('lines seen: not signed in'));
-    return this.backend.markLinesSeen(lineIds);
+    return this.backend.markLinesSeen(lineIds, replyIds, { how: 'in_view', client: seenClient('askmyu-obsidian', this.manifest?.version) });
   }
 
   async loadFeatures(): Promise<void> {

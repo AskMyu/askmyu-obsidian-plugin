@@ -13,6 +13,7 @@
  */
 
 import type { SpaceAnswerReply, SpaceAsk, SpaceChoice, SpaceConversationRead, SpaceEffect, SpacePrepMine, SpaceTurn, SpaceTurnReply } from './wire';
+import { replyIdOfAnswer } from './linesSeen';
 
 export const SPACE_MODE_WORDS = {
   /** From the moment a typed message leaves until Myu's answer lands. */
@@ -184,7 +185,7 @@ export function readbackParts(text: string | undefined | null): ReadbackParts | 
 
 export type SpaceModeStep =
   | { do: 'reload'; focus_line_id?: string }
-  | { do: 'say'; text: string }
+  | { do: 'say'; text: string; reply_chat_id?: string }
   | { do: 'open_journal'; text: string }
   | { do: 'unlock_space' }
   | { do: 'open_onboarding'; step: 'linkedin' | 'resume' }
@@ -212,7 +213,9 @@ export function afterTyped(res: SpaceTurnReply | null | undefined): SpaceModeSte
   if (handled === 'confirm' || handled === 'clarify') {
     steps.push({ do: 'reload', focus_line_id: res.space_mode?.line_id });
   } else {
-    if (content) steps.push({ do: 'say', text: content });
+    // Under the id of its row when the answer names it (WHEN-1; today's server does not, and the next read carries it).
+    const reply = replyIdOfAnswer(res);
+    if (content) steps.push({ do: 'say', text: content, ...(reply ? { reply_chat_id: reply } : {}) });
     steps.push({ do: 'reload' });
   }
   steps.push(...effectSteps(res.effects));

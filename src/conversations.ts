@@ -10,6 +10,7 @@
 
 import type { AskMyuApi } from './transport/api';
 import { parseChatTurn } from './transport/api';
+import { replyIdOfRow } from './linesSeen';
 import { decryptWithKey } from './crypto/primitives';
 import { parseWhen, firstPresent } from './vault/myuFiles';
 import type { ChatTurn } from './views/ChatView';
@@ -90,7 +91,9 @@ export async function loadConversation(deps: ConversationDeps, journalId: string
     // Myu's replies are the blocks envelope; the user's turns are plain, with their pasted text beside them.
     const parsed = parseChatTurn({ content });
     if (parsed.blocks.length > 0 && content.trim().startsWith('{')) {
-      turns.push({ role: 'myu', blocks: parsed.blocks, references: parsed.references });
+      // Myu's row keeps its id (WHEN-1): drawn, it is reported as seen a second in view.
+      const replyId = replyIdOfRow(chat);
+      turns.push({ role: 'myu', blocks: parsed.blocks, references: parsed.references, ...(replyId ? { replyId } : {}) });
     } else {
       const at = parseWhen(chat.timestamp);
       turns.push({ role: 'user', text: content, ...(pasted.length ? { pasted } : {}), ...(at ? { at: at.toISOString() } : {}) });

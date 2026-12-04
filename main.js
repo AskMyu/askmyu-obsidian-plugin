@@ -8976,7 +8976,7 @@ function vennOverlapLabel(own, setNames, setCount) {
 }
 
 // src/buildStamp.ts
-var BUILD_STAMP = true ? "0.1.9" : "dev";
+var BUILD_STAMP = true ? "0.1.10" : "dev";
 
 // src/calendarMyu.ts
 function isMyuCalendarEntry(e) {
@@ -14252,7 +14252,7 @@ var COMMITMENTS_FOLD_WORDS = {
   someone: "someone",
   more: (n) => `${n} more`
 };
-var FINISHED_COMMITMENT_STATUSES = ["done", "kept", "dropped"];
+var FINISHED_COMMITMENT_STATUSES = ["done", "kept", "dropped", "settled"];
 function dayWords2(when, now = /* @__PURE__ */ new Date()) {
   if (!when) return "";
   const d = typeof when === "string" ? new Date(when) : when;

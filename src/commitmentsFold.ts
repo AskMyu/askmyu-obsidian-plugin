@@ -19,7 +19,7 @@ export const COMMITMENTS_FOLD_WORDS = {
   more: (n: number) => `${n} more`,
 } as const;
 
-export const FINISHED_COMMITMENT_STATUSES: readonly string[] = ['done', 'kept', 'dropped'];
+export const FINISHED_COMMITMENT_STATUSES: readonly string[] = ['done', 'kept', 'dropped', 'settled'];
 
 export interface CommitmentOpen {
   subject_type: 'person' | 'space';
